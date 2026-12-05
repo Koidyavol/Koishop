@@ -886,13 +886,7 @@ class SupermarketGameView(context: Context) : View(context) {
         saveState()
     }
 
-    private fun runPromotion() {
-        if (cash < 600) { notice = "Uang tidak cukup untuk promosi."; return }
-        cash -= 600
-        reputation = min(10, reputation + 1)
-        notice = "Promosi berhasil! Reputasi naik."
-        saveState()
-    }
+
 
     private fun totalAvailableStock(): Int = stock + buildings.sumOf { if (it.sellsProducts) it.inventory else 0 }
 
