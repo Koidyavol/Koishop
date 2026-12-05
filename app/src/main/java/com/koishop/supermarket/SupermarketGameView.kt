@@ -175,7 +175,7 @@ class SupermarketGameView(context: Context) : View(context) {
         drawText(canvas, "KOI MARKET", 18f, 30f, 21f, Color.WHITE, true, Paint.Align.LEFT)
         drawText(canvas, "SUPERMARKET MANAGER", 19f, 49f, 8f, Color.rgb(187, 218, 201), true, Paint.Align.LEFT)
         drawText(canvas, "HARI $day", screenW - 18f, 31f, 12f, Color.rgb(255, 226, 164), true, Paint.Align.RIGHT)
-        drawText(canvas, "LV $storeLevel", screenW - 18f, 47f, 8f, Color.rgb(187, 218, 201), true, Paint.Align.RIGHT)
+        drawText(canvas, "LV $storeLevel  •  LT ${activeFloor + 1}", screenW - 18f, 47f, 7f, Color.rgb(187, 218, 201), true, Paint.Align.RIGHT)
 
         val gap = 7f
         val margin = 12f
@@ -492,12 +492,12 @@ class SupermarketGameView(context: Context) : View(context) {
         val secondaryTop = screenH - 91f
         brush.color = Color.rgb(248, 245, 236)
         canvas.drawRect(0f, primaryTop - 9f, screenW, screenH, brush)
-        drawButtonRow(canvas, listOf("GESER", "BANGUN", "STOK", "STAF", "HARI +"), primaryTop, 48f,
+        drawButtonRow(canvas, listOf("GESER", "BANGUN", "STOK", "STAF", "BISNIS"), primaryTop, 48f,
             listOf(mode == GameMode.MOVE, mode == GameMode.BUILD, mode == GameMode.STOCK, mode == GameMode.STAFF, false))
         val labels = when (mode) {
             GameMode.MOVE -> listOf("PUTAR", "JUAL", "SELESAI")
             GameMode.BUILD -> listOf("RAK", "KULKAS", "KASIR", "ROTI", "GUDANG")
-            GameMode.STOCK -> listOf("ISI STOK", "PROMOSI", "SELESAI")
+            GameMode.STOCK -> listOf("ORDER", "JENIS", "HARGA -", "HARGA +", "SELESAI")
             GameMode.STAFF -> listOf("KASIR", "GUDANG", "BERSIH", "MANAJER", "LATIH")
             GameMode.BUSINESS -> listOf("HARI +", "AREA +", "LANTAI", "PROMO", "CABANG")
         }
@@ -626,7 +626,7 @@ class SupermarketGameView(context: Context) : View(context) {
         val labels = when (mode) {
             GameMode.MOVE -> listOf("PUTAR", "JUAL", "SELESAI")
             GameMode.BUILD -> listOf("RAK", "KULKAS", "KASIR", "ROTI", "GUDANG")
-            GameMode.STOCK -> listOf("ISI STOK", "PROMOSI", "SELESAI")
+            GameMode.STOCK -> listOf("ORDER", "JENIS", "HARGA -", "HARGA +", "SELESAI")
             GameMode.STAFF -> listOf("KASIR", "GUDANG", "BERSIH", "MANAJER", "LATIH")
             GameMode.BUSINESS -> listOf("HARI +", "AREA +", "LANTAI", "PROMO", "CABANG")
         }
@@ -756,6 +756,7 @@ class SupermarketGameView(context: Context) : View(context) {
             else -> ProductCategory.values().filter { it != ProductCategory.BAKERY }
         }
         val next = (allowed.indexOf(b.category) + 1).coerceAtLeast(0) % allowed.size
+        stock += b.inventory
         b.category = allowed[next]
         b.sellPrice = b.category.basePrice
         b.inventory = 0
