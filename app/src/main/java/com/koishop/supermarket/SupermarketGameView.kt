@@ -487,6 +487,11 @@ class SupermarketGameView(context: Context) : View(context) {
         }
     }
 
+    override fun onDetachedFromWindow() {
+        saveState()
+        super.onDetachedFromWindow()
+    }
+
     private fun drawFooter(canvas: Canvas) {
         val primaryTop = screenH - 150f
         val secondaryTop = screenH - 91f
@@ -995,6 +1000,7 @@ class SupermarketGameView(context: Context) : View(context) {
                     missionProgress++
                     if (buyer.basketItems > 0) grantExperience(max(1, earned / 80))
                     if (missionProgress >= missionTarget) notice = "Target misi tercapai! Selesaikan hari untuk menerima hadiah."
+                    saveState()
                     startBuyerExit(buyer)
                 }
             }
@@ -1126,6 +1132,7 @@ class SupermarketGameView(context: Context) : View(context) {
         val quantity = min(stock, min(2 + workerLevel * 2, 35 - shelf.inventory))
         shelf.inventory += quantity
         stock -= quantity
+        saveState()
     }
 
     private fun grantExperience(amount: Int) {
