@@ -13,13 +13,42 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
-private enum class GameMode { MOVE, BUILD, STOCK, STAFF }
+private enum class GameMode { MOVE, BUILD, STOCK, STAFF, BUSINESS }
+private enum class ProductCategory(val label: String, val shortName: String, val basePrice: Int) {
+    GROCERY("Sembako", "SEMB", 120), PRODUCE("Buah & sayur", "BUAH", 95),
+    DRINKS("Minuman", "MINUM", 140), HOUSEHOLD("Rumah tangga", "RUMAH", 210),
+    CLEANING("Kebersihan", "BERSIH", 185), BAKERY("Roti", "ROTI", 130)
+}
+private fun defaultCategory(type: BuildingType): ProductCategory = when (type) {
+    BuildingType.FRIDGE -> ProductCategory.DRINKS
+    BuildingType.BAKERY -> ProductCategory.BAKERY
+    else -> ProductCategory.GROCERY
+}
+private enum class BuyerState { WALK_TO_SHELF, BROWSING, WALK_TO_CHECKOUT, QUEUE, PAYING, WALK_TO_EXIT }
+private enum class StaffRole(val label: String, val salary: Int, val cost: Int, val icon: String) {
+    CASHIER("Kasir", 95, 1500, "K"), STOCKER("Pengisi stok", 85, 1350, "G"),
+    CLEANER("Kebersihan", 70, 1100, "B"), MANAGER("Manajer", 140, 3500, "M")
+}
+private data class StaffMember(val id: Int, val role: StaffRole, var level: Int = 1)
+private data class DailyEvent(
+    val title: String, val description: String, val visitorBonus: Float = 1f,
+    val revenueBonus: Float = 1f, val stockerPenalty: Boolean = false
+)
+private data class Buyer(
+    val id: Int, val styleIndex: Int, val floor: Int, var x: Float, var y: Float,
+    var state: BuyerState, var money: Int, var preferredCategory: ProductCategory,
+    var basketValue: Int = 0, var basketItems: Int = 0, var wantsMore: Int = 1,
+    var patience: Float = 18f, var timer: Float = 0f, var targetBuildingId: Int? = null,
+    var path: List<Pair<Int, Int>> = emptyList(), var pathIndex: Int = 0,
+    var facingRight: Boolean = true, val visitedShelves: MutableSet<Int> = mutableSetOf()
+)
 
 private enum class BuildingType(
     val title: String, val shortName: String, val cost: Int,
     val baseWidth: Int, val baseHeight: Int, val color: Int, val detailColor: Int
 ) {
     ENTRANCE("Pintu masuk", "PINTU", 0, 1, 1, Color.rgb(75, 155, 112), Color.rgb(226, 245, 218)),
+    STAIRS("Tangga", "LT", 3200, 1, 1, Color.rgb(105, 137, 128), Color.rgb(214, 231, 221)),
     SHELF("Rak barang", "RAK", 850, 1, 1, Color.rgb(210, 151, 77), Color.rgb(255, 224, 157)),
     FRIDGE("Kulkas", "DINGIN", 1_250, 1, 2, Color.rgb(92, 155, 190), Color.rgb(207, 237, 246)),
     CHECKOUT("Kasir", "KASIR", 1_100, 2, 1, Color.rgb(205, 113, 91), Color.rgb(255, 220, 192)),
@@ -29,10 +58,13 @@ private enum class BuildingType(
 }
 
 private data class Building(
-    val id: Int, val type: BuildingType, var x: Int, var y: Int, var rotation: Int = 0
+    val id: Int, val type: BuildingType, var x: Int, var y: Int, var rotation: Int = 0,
+    var floor: Int = 0, var category: ProductCategory = defaultCategory(type),
+    var inventory: Int = 0, var sellPrice: Int = category.basePrice
 ) {
     val width: Int get() = if (rotation % 2 == 0) type.baseWidth else type.baseHeight
     val height: Int get() = if (rotation % 2 == 0) type.baseHeight else type.baseWidth
+    val sellsProducts: Boolean get() = type == BuildingType.SHELF || type == BuildingType.FRIDGE || type == BuildingType.BAKERY
 }
 
 private data class BoardLayout(val left: Float, val top: Float, val cell: Float, val size: Float)
@@ -51,9 +83,30 @@ private data class BuyerStyle(
 class SupermarketGameView(context: Context) : View(context) {
     private val prefs = context.getSharedPreferences("koishop_save", Context.MODE_PRIVATE)
     private val brush = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val cols = 9
-    private val rows = 9
+    private var expansionLevel = 0
+    private var floorCount = 1
+    private var activeFloor = 0
+    private val cols: Int get() = 9 + expansionLevel * 2
+    private val rows: Int get() = 9 + expansionLevel * 2
     private val buildings = mutableListOf<Building>()
+    private val buyers = mutableListOf<Buyer>()
+    private val employees = mutableListOf<StaffMember>()
+    private var nextBuyerId = 1
+    private var nextEmployeeId = 1
+    private var spawnTimer = 1.2f
+    private var restockTimer = 0f
+    private var lastFrameTime = 0L
+    private var dayRevenue = 0
+    private var totalRevenue = 0L
+    private var totalCustomers = 0
+    private var servedToday = 0
+    private var storeLevel = 1
+    private var experience = 0
+    private var missionProgress = 0
+    private var missionTarget = 5
+    private var branchCount = 0
+    private var event = DailyEvent("Hari biasa", "Pelanggan datang seperti biasanya.")
+    private var unhappyCustomers = 0
     private val buyerStyles = listOf(
         BuyerStyle(Color.rgb(248, 207, 166), Color.rgb(73, 48, 34), Color.rgb(224, 94, 83), Color.rgb(58, 75, 111), Color.rgb(239, 185, 63), 0, 1),
         BuyerStyle(Color.rgb(209, 151, 112), Color.rgb(35, 30, 27), Color.rgb(68, 142, 184), Color.rgb(49, 67, 62), Color.rgb(211, 91, 73), 1, 2),
@@ -74,7 +127,7 @@ class SupermarketGameView(context: Context) : View(context) {
     )
 
     private var cash = 15_000
-    private var stock = 120
+    private var stock = 180
     private var day = 1
     private var reputation = 3
     private var staff = 2
@@ -103,15 +156,17 @@ class SupermarketGameView(context: Context) : View(context) {
         canvas.save()
         canvas.scale(density, density)
         canvas.drawColor(Color.rgb(245, 241, 230))
+        updateSimulation()
         drawHeader(canvas)
         drawNotice(canvas)
         val board = boardLayout()
         drawBoard(canvas, board)
         drawBuildings(canvas, board)
         drawCustomers(canvas, board)
+        drawEmployees(canvas, board)
         drawFooter(canvas)
         canvas.restore()
-        postInvalidateDelayed(350L)
+        postInvalidateDelayed(90L)
     }
 
     private fun drawHeader(canvas: Canvas) {
@@ -120,6 +175,7 @@ class SupermarketGameView(context: Context) : View(context) {
         drawText(canvas, "KOI MARKET", 18f, 30f, 21f, Color.WHITE, true, Paint.Align.LEFT)
         drawText(canvas, "SUPERMARKET MANAGER", 19f, 49f, 8f, Color.rgb(187, 218, 201), true, Paint.Align.LEFT)
         drawText(canvas, "HARI $day", screenW - 18f, 31f, 12f, Color.rgb(255, 226, 164), true, Paint.Align.RIGHT)
+        drawText(canvas, "LV $storeLevel", screenW - 18f, 47f, 8f, Color.rgb(187, 218, 201), true, Paint.Align.RIGHT)
 
         val gap = 7f
         val margin = 12f
@@ -127,7 +183,7 @@ class SupermarketGameView(context: Context) : View(context) {
         val top = 62f
         val values = listOf(
             "UANG" to compactNumber(cash),
-            "STOK" to "$stock unit",
+            "STOK" to "${totalAvailableStock()} unit",
             "REPUTASI" to "$reputation / 10",
             "STAF" to "$staff orang"
         )
@@ -178,7 +234,7 @@ class SupermarketGameView(context: Context) : View(context) {
     }
 
     private fun drawBuildings(canvas: Canvas, board: BoardLayout) {
-        buildings.forEach { b ->
+        buildings.filter { it.floor == activeFloor }.forEach { b ->
             val left = board.left + b.x * board.cell
             val top = board.top + b.y * board.cell
             val right = left + b.width * board.cell
@@ -198,14 +254,15 @@ class SupermarketGameView(context: Context) : View(context) {
                         brush.color = b.type.detailColor
                         canvas.drawRoundRect(RectF(rect.left + 4f, lineY - 2f, rect.right - 4f, lineY + 2f), 2f, 2f, brush)
                     }
-                    drawText(canvas, "RAK", rect.centerX(), rect.bottom - 4f, 7f, Color.rgb(79, 55, 30), true)
+                    drawText(canvas, b.category.shortName, rect.centerX(), rect.bottom - 4f, 6f, Color.rgb(79, 55, 30), true)
+                    drawText(canvas, "${b.inventory}", rect.centerX(), rect.top + 9f, 6f, Color.rgb(79, 55, 30), true)
                 }
                 BuildingType.FRIDGE -> {
                     brush.color = b.type.detailColor
                     canvas.drawRoundRect(RectF(rect.left + 5f, rect.top + 5f, rect.right - 5f, rect.bottom - 5f), 4f, 4f, brush)
                     brush.color = Color.rgb(97, 161, 189)
                     canvas.drawRect(rect.centerX() - 1f, rect.top + 7f, rect.centerX() + 1f, rect.bottom - 7f, brush)
-                    drawText(canvas, "DINGIN", rect.centerX(), rect.bottom - 4f, 6f, Color.rgb(28, 76, 97), true)
+                    drawText(canvas, "${b.inventory}", rect.centerX(), rect.bottom - 4f, 6f, Color.rgb(28, 76, 97), true)
                 }
                 BuildingType.CHECKOUT -> {
                     brush.color = b.type.detailColor
@@ -221,7 +278,7 @@ class SupermarketGameView(context: Context) : View(context) {
                         brush.color = Color.rgb(185, 111, 48)
                         canvas.drawCircle(rect.left + 12f + i * 11f, rect.centerY() - 2f, 3.5f, brush)
                     }
-                    drawText(canvas, "ROTI", rect.centerX(), rect.bottom - 4f, 7f, Color.rgb(101, 64, 27), true)
+                    drawText(canvas, "${b.inventory}", rect.centerX(), rect.bottom - 4f, 6f, Color.rgb(101, 64, 27), true)
                 }
                 BuildingType.STORAGE -> {
                     brush.color = b.type.detailColor
@@ -230,10 +287,10 @@ class SupermarketGameView(context: Context) : View(context) {
                     canvas.drawRect(rect.centerX() - 1f, rect.top + 7f, rect.centerX() + 1f, rect.bottom - 8f, brush)
                     drawText(canvas, "GUDANG", rect.centerX(), rect.bottom - 4f, 7f, Color.rgb(54, 69, 59), true)
                 }
-                BuildingType.ENTRANCE -> {
+                BuildingType.ENTRANCE, BuildingType.STAIRS -> {
                     brush.color = b.type.detailColor
                     canvas.drawRoundRect(RectF(rect.left + 5f, rect.top + 5f, rect.right - 5f, rect.bottom - 5f), 3f, 3f, brush)
-                    drawText(canvas, "MASUK", rect.centerX(), rect.centerY() + 3f, 6f, Color.rgb(35, 86, 57), true)
+                    drawText(canvas, if (b.type == BuildingType.ENTRANCE) "MASUK" else "LT", rect.centerX(), rect.centerY() + 3f, 6f, Color.rgb(35, 86, 57), true)
                 }
                 BuildingType.DECOR -> {
                     brush.color = Color.rgb(53, 111, 65)
@@ -256,47 +313,53 @@ class SupermarketGameView(context: Context) : View(context) {
 
     private fun drawCustomers(canvas: Canvas, board: BoardLayout) {
         val time = SystemClock.uptimeMillis() / 1000f
-        val buyerCount = (9 + reputation / 2 + staff / 3).coerceIn(8, buyerStyles.size)
-
-        for (i in 0 until buyerCount) {
-            val style = buyerStyles[i]
-            val phase = i.toFloat() / buyerCount
-            val progress = (time * (0.075f + (i % 3) * 0.008f) + phase) % 1f
-            val bob = kotlin.math.sin(time * 8f + i * 1.37f).toFloat() * 0.7f
-            val wiggle = kotlin.math.sin(time * 2.2f + i * 2.1f).toFloat() * 0.08f
-
-            val gx: Float
-            val gy: Float
-            val facingRight: Boolean
-            when (i % 4) {
-                0 -> {
-                    gx = 0.2f + progress * 8.25f
-                    gy = 3.35f + wiggle
-                    facingRight = true
-                }
-                1 -> {
-                    gx = 8.65f - progress * 8.25f
-                    gy = 6.45f - wiggle
-                    facingRight = false
-                }
-                2 -> {
-                    gx = 1.28f + wiggle
-                    gy = 2.65f + progress * 4.85f
-                    facingRight = true
-                }
-                else -> {
-                    gx = 7.82f - wiggle
-                    gy = 2.65f + progress * 4.85f
-                    facingRight = false
-                }
+        buyers.filter { it.floor == activeFloor }.forEach { buyer ->
+            val style = buyerStyles[buyer.styleIndex % buyerStyles.size]
+            val bob = kotlin.math.sin(time * 8f + buyer.id * 1.37f).toFloat() * 0.45f
+            val cx = board.left + (buyer.x + 0.5f) * board.cell
+            val feetY = board.top + (buyer.y + 0.5f) * board.cell + bob
+            val scale = (board.cell / 35f).coerceIn(0.78f, 1.18f)
+            drawBuyer(canvas, style, cx, feetY, scale, buyer.facingRight, time, buyer.id)
+            if (buyer.state == BuyerState.BROWSING) {
+                brush.color = Color.rgb(255, 249, 224)
+                canvas.drawCircle(cx + 5f, feetY - 25f, 5f, brush)
+                drawText(canvas, "!", cx + 5f, feetY - 23f, 7f, Color.rgb(126, 83, 42), true)
             }
-
-            val cx = board.left + (gx + 0.5f) * board.cell
-            val feetY = board.top + (gy + 0.5f) * board.cell + bob
-            val scale = (board.cell / 35f).coerceIn(0.88f, 1.18f)
-            drawBuyer(canvas, style, cx, feetY, scale, facingRight, time, i)
+            if (buyer.basketItems > 0) {
+                brush.color = Color.rgb(181, 128, 58)
+                canvas.drawRoundRect(RectF(cx + 4f, feetY - 8f, cx + 8f, feetY - 3f), 1f, 1f, brush)
+            }
         }
     }
+
+    private fun drawEmployees(canvas: Canvas, board: BoardLayout) {
+        val time = SystemClock.uptimeMillis() / 1000f
+        employees.forEachIndexed { index, employee ->
+            val target = buildings.firstOrNull {
+                it.floor == activeFloor && when (employee.role) {
+                    StaffRole.CASHIER -> it.type == BuildingType.CHECKOUT
+                    StaffRole.STOCKER -> it.type == BuildingType.STORAGE || it.sellsProducts
+                    StaffRole.CLEANER -> it.type == BuildingType.DECOR || it.type == BuildingType.SHELF
+                    StaffRole.MANAGER -> it.type == BuildingType.ENTRANCE || it.type == BuildingType.STAIRS
+                }
+            } ?: return@forEachIndexed
+            val cell = when (employee.role) {
+                StaffRole.CASHIER -> target.x to (target.y + target.height)
+                StaffRole.STOCKER -> (target.x + target.width) to target.y
+                StaffRole.CLEANER -> target.x to (target.y + target.height)
+                StaffRole.MANAGER -> (target.x - 1) to target.y
+            }
+            if (cell.first !in 0 until cols || cell.second !in 0 until rows || !isWalkable(cell.first, cell.second, activeFloor)) return@forEachIndexed
+            val cx = board.left + (cell.first + 0.5f) * board.cell
+            val feetY = board.top + (cell.second + 0.5f) * board.cell + kotlin.math.sin(time * 5f + index).toFloat() * 0.25f
+            val style = buyerStyles[(employee.id + 4) % buyerStyles.size]
+            drawBuyer(canvas, style, cx, feetY, (board.cell / 35f).coerceIn(0.78f, 1.08f), true, time, employee.id + 30)
+            brush.color = Color.rgb(255, 249, 224)
+            canvas.drawCircle(cx + 5f, feetY - 19f, 4f, brush)
+            drawText(canvas, employee.role.icon, cx + 5f, feetY - 17.5f, 5f, Color.rgb(54, 73, 58), true)
+        }
+    }
+
 
     private fun drawBuyer(
         canvas: Canvas,
@@ -435,16 +498,18 @@ class SupermarketGameView(context: Context) : View(context) {
             GameMode.MOVE -> listOf("PUTAR", "JUAL", "SELESAI")
             GameMode.BUILD -> listOf("RAK", "KULKAS", "KASIR", "ROTI", "GUDANG")
             GameMode.STOCK -> listOf("ISI STOK", "PROMOSI", "SELESAI")
-            GameMode.STAFF -> listOf("REKRUT", "PELATIHAN", "SELESAI")
+            GameMode.STAFF -> listOf("KASIR", "GUDANG", "BERSIH", "MANAJER", "LATIH")
+            GameMode.BUSINESS -> listOf("HARI +", "AREA +", "LANTAI", "PROMO", "CABANG")
         }
         drawButtonRow(canvas, labels, secondaryTop, 66f, emptyList())
         val instruction = when (mode) {
             GameMode.MOVE -> "Pilih bangunan, lalu seret ke petak baru."
             GameMode.BUILD -> "Pilih bangunan di bawah, lalu ketuk petak kosong."
             GameMode.STOCK -> "Kelola persediaan dan tarik lebih banyak pelanggan."
-            GameMode.STAFF -> "Tambah staf agar pelayanan dan kapasitas meningkat."
+            GameMode.STAFF -> "Rekrut pegawai sesuai tugasnya; pelatihan meningkatkan kemampuan."
+            GameMode.BUSINESS -> "Naikkan level, perluas lahan, tambah lantai, dan buka cabang."
         }
-        drawText(canvas, instruction, screenW / 2f, screenH - 5f, 8f, Color.rgb(98, 99, 88))
+        drawText(canvas, "LV $storeLevel  •  MISI $missionProgress/$missionTarget  •  CABANG $branchCount", screenW / 2f, screenH - 5f, 7f, Color.rgb(98, 99, 88))
     }
 
     private fun drawButtonRow(canvas: Canvas, labels: List<String>, top: Float, height: Float, active: List<Boolean>) {
@@ -501,7 +566,15 @@ class SupermarketGameView(context: Context) : View(context) {
                             } else dragging = false
                             invalidate()
                         }
-                        GameMode.STOCK, GameMode.STAFF -> Unit
+                        GameMode.STOCK -> {
+                            selectedId = findBuildingAt(cell.first, cell.second)?.id
+                            val selected = buildings.firstOrNull { it.id == selectedId }
+                            notice = if (selected?.sellsProducts == true) {
+                                "${selected.category.label}: ${selected.inventory} unit • Harga Rp ${selected.sellPrice}"
+                            } else "Pilih rak, kulkas, atau toko roti untuk mengubah produk."
+                            invalidate()
+                        }
+                        GameMode.STAFF, GameMode.BUSINESS -> Unit
                     }
                     return true
                 }
@@ -542,9 +615,9 @@ class SupermarketGameView(context: Context) : View(context) {
         when (index) {
             0 -> { mode = GameMode.MOVE; notice = "Mode geser: sentuh dan tarik bangunan." }
             1 -> { mode = GameMode.BUILD; selectedBuildType = BuildingType.SHELF; notice = "Pilih bangunan, lalu ketuk petak kosong." }
-            2 -> { mode = GameMode.STOCK; notice = "Stok tersedia: $stock unit." }
-            3 -> { mode = GameMode.STAFF; notice = "Tim saat ini: $staff staf." }
-            4 -> advanceDay()
+            2 -> { mode = GameMode.STOCK; notice = "Ketuk rak untuk mengatur kategori dan harga produk." }
+            3 -> { mode = GameMode.STAFF; notice = "Pekerjakan staf sesuai kebutuhan toko." }
+            4 -> { mode = GameMode.BUSINESS; notice = "Kelola ekspansi dan perkembangan bisnis." }
         }
         invalidate()
     }
@@ -554,7 +627,8 @@ class SupermarketGameView(context: Context) : View(context) {
             GameMode.MOVE -> listOf("PUTAR", "JUAL", "SELESAI")
             GameMode.BUILD -> listOf("RAK", "KULKAS", "KASIR", "ROTI", "GUDANG")
             GameMode.STOCK -> listOf("ISI STOK", "PROMOSI", "SELESAI")
-            GameMode.STAFF -> listOf("REKRUT", "PELATIHAN", "SELESAI")
+            GameMode.STAFF -> listOf("KASIR", "GUDANG", "BERSIH", "MANAJER", "LATIH")
+            GameMode.BUSINESS -> listOf("HARI +", "AREA +", "LANTAI", "PROMO", "CABANG")
         }
         val margin = 9f
         val gap = 5f
@@ -577,14 +651,25 @@ class SupermarketGameView(context: Context) : View(context) {
                 notice = "${selectedBuildType.title} dipilih. Ketuk lokasi untuk membangun."
             }
             GameMode.STOCK -> when (index) {
-                0 -> restock()
-                1 -> runPromotion()
-                else -> mode = GameMode.MOVE
+                0 -> orderStock()
+                1 -> changeSelectedCategory()
+                2 -> changeSelectedPrice(-10)
+                3 -> changeSelectedPrice(10)
+                else -> { selectedId = null; mode = GameMode.MOVE }
             }
             GameMode.STAFF -> when (index) {
-                0 -> hireStaff()
-                1 -> trainStaff()
-                else -> mode = GameMode.MOVE
+                0 -> hireStaff(StaffRole.CASHIER)
+                1 -> hireStaff(StaffRole.STOCKER)
+                2 -> hireStaff(StaffRole.CLEANER)
+                3 -> hireStaff(StaffRole.MANAGER)
+                else -> trainStaff()
+            }
+            GameMode.BUSINESS -> when (index) {
+                0 -> advanceDay()
+                1 -> expandArea()
+                2 -> cycleOrAddFloor()
+                3 -> runPromotion()
+                else -> openBranch()
             }
         }
         invalidate()
@@ -599,19 +684,22 @@ class SupermarketGameView(context: Context) : View(context) {
     }
 
     private fun findBuildingAt(x: Int, y: Int): Building? = buildings.asReversed().firstOrNull {
-        x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height
+        it.floor == activeFloor && x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height
     }
 
     private fun canPlace(b: Building, x: Int, y: Int): Boolean {
         if (x < 0 || y < 0 || x + b.width > cols || y + b.height > rows) return false
         return buildings.none { other ->
-            other.id != b.id && x < other.x + other.width && x + b.width > other.x &&
+            other.id != b.id && other.floor == b.floor &&
+                x < other.x + other.width && x + b.width > other.x &&
                 y < other.y + other.height && y + b.height > other.y
         }
     }
 
     private fun placeBuilding(type: BuildingType, x: Int, y: Int) {
-        val b = Building(nextId, type, x, y)
+        val category = defaultCategory(type)
+        val initialStock = if (type == BuildingType.SHELF || type == BuildingType.FRIDGE || type == BuildingType.BAKERY) 28 else 0
+        val b = Building(nextId, type, x, y, floor = activeFloor, category = category, inventory = initialStock, sellPrice = category.basePrice)
         if (cash < type.cost) notice = "Uang belum cukup untuk ${type.title}."
         else if (!canPlace(b, x, y)) notice = "Lokasi terhalang. Pilih petak yang kosong."
         else {
@@ -640,8 +728,8 @@ class SupermarketGameView(context: Context) : View(context) {
     }
 
     private fun sellSelected() {
-        val b = buildings.firstOrNull { it.id == selectedId }
-        if (b == null || b.type == BuildingType.ENTRANCE) { notice = "Pilih bangunan yang bisa dijual."; return }
+        val b = buildings.firstOrNull { it.id == selectedId && it.floor == activeFloor }
+        if (b == null || b.type == BuildingType.ENTRANCE || b.type == BuildingType.STAIRS) { notice = "Pilih bangunan yang bisa dijual."; return }
         val refund = b.type.cost / 2
         buildings.remove(b)
         selectedId = null
@@ -650,11 +738,36 @@ class SupermarketGameView(context: Context) : View(context) {
         saveState()
     }
 
-    private fun restock() {
-        if (cash < 1_000) { notice = "Uang tidak cukup untuk membeli stok."; return }
-        cash -= 1_000
-        stock = min(999, stock + 80)
-        notice = "Stok bertambah 80 unit."
+    private fun orderStock() {
+        val cost = 1800
+        if (cash < cost) { notice = "Uang tidak cukup untuk memesan stok."; return }
+        cash -= cost
+        stock += 60
+        notice = "Pesanan 60 unit tiba di gudang. Staf gudang akan mengisi rak."
+        saveState()
+    }
+
+    private fun changeSelectedCategory() {
+        val b = buildings.firstOrNull { it.id == selectedId && it.floor == activeFloor }
+        if (b == null || !b.sellsProducts) { notice = "Pilih rak, kulkas, atau toko roti dulu."; return }
+        val allowed = when (b.type) {
+            BuildingType.FRIDGE -> listOf(ProductCategory.DRINKS)
+            BuildingType.BAKERY -> listOf(ProductCategory.BAKERY)
+            else -> ProductCategory.values().filter { it != ProductCategory.BAKERY }
+        }
+        val next = (allowed.indexOf(b.category) + 1).coerceAtLeast(0) % allowed.size
+        b.category = allowed[next]
+        b.sellPrice = b.category.basePrice
+        b.inventory = 0
+        notice = "Kategori rak diubah menjadi ${b.category.label}. Isi stok lagi."
+        saveState()
+    }
+
+    private fun changeSelectedPrice(delta: Int) {
+        val b = buildings.firstOrNull { it.id == selectedId && it.floor == activeFloor }
+        if (b == null || !b.sellsProducts) { notice = "Pilih rak produk untuk mengubah harga."; return }
+        b.sellPrice = (b.sellPrice + delta).coerceIn(40, 1500)
+        notice = "Harga ${b.category.label}: Rp ${b.sellPrice}."
         saveState()
     }
 
@@ -666,46 +779,362 @@ class SupermarketGameView(context: Context) : View(context) {
         saveState()
     }
 
-    private fun hireStaff() {
-        if (cash < 1_500) { notice = "Uang tidak cukup untuk merekrut staf."; return }
-        cash -= 1_500
-        staff = min(20, staff + 1)
-        notice = "Satu staf baru bergabung."
+    private fun hireStaff(role: StaffRole) {
+        if (employees.size >= 20) { notice = "Jumlah pegawai sudah mencapai batas 20 orang."; return }
+        if (cash < role.cost) { notice = "Uang tidak cukup untuk merekrut ${role.label}."; return }
+        cash -= role.cost
+        employees.add(StaffMember(nextEmployeeId++, role))
+        staff = employees.size
+        notice = "${role.label} baru bergabung. Tugasnya aktif mulai sekarang."
         saveState()
     }
 
     private fun trainStaff() {
+        if (employees.isEmpty()) { notice = "Belum ada pegawai untuk dilatih."; return }
         if (cash < 900) { notice = "Uang tidak cukup untuk pelatihan."; return }
         cash -= 900
-        reputation = min(10, reputation + 1)
-        notice = "Pelayanan meningkat. Reputasi naik."
+        employees.forEach { it.level = min(5, it.level + 1) }
+        notice = "Seluruh pegawai mendapat pelatihan. Produktivitas meningkat."
         saveState()
     }
 
     private fun advanceDay() {
-        val shelves = buildings.count { it.type == BuildingType.SHELF }
-        val fridges = buildings.count { it.type == BuildingType.FRIDGE }
-        val bakeries = buildings.count { it.type == BuildingType.BAKERY }
-        val checkouts = buildings.count { it.type == BuildingType.CHECKOUT }
-        val potential = 8 + reputation * 3 + shelves * 4 + fridges * 2 + bakeries * 3
-        val capacity = 5 + checkouts * 9 + staff * 3
-        val served = min(potential, capacity)
-        val sold = min(stock, served * 2)
-        val revenue = sold * 85 + bakeries * 150 + fridges * 70
-        val wages = staff * 75
-        val operating = buildings.size * 18 + 100
-        val profit = revenue - wages - operating
-
-        cash += profit
-        stock -= sold
-        if (served < potential) reputation = max(1, reputation - 1)
-        else if (stock > 0) reputation = min(10, reputation + 1)
         val completedDay = day
+        val wages = employees.sumOf { it.role.salary * it.level }
+        val operating = buildings.count { it.floor == 0 } * 22 + 150
+        val branchIncome = branchCount * (350 + storeLevel * 110)
+        val managerBonus = employees.filter { it.role == StaffRole.MANAGER }.sumOf { it.level * 120 }
+        val profit = branchIncome + managerBonus - wages - operating
+        cash += profit
+        if (servedToday < max(2, 4 + reputation / 2)) reputation = max(1, reputation - 1)
+        else reputation = min(10, reputation + employees.count { it.role == StaffRole.CLEANER }.coerceAtMost(2))
+        if (missionProgress >= missionTarget) {
+            val reward = 1200 + storeLevel * 350
+            cash += reward
+            experience += 250
+            notice = "Misi selesai! Bonus Rp $reward."
+            missionProgress = 0
+            missionTarget += 2
+        } else notice = "Hari $completedDay: $servedToday pelanggan, omzet Rp $dayRevenue."
         day++
-        val sign = if (profit >= 0) "+" else "-"
-        notice = "Hari $completedDay: $served pelanggan, $sold unit terjual. Hasil $sign Rp ${kotlin.math.abs(profit)}."
-        if (stock < 20) notice += " Stok menipis!"
+        dayRevenue = 0
+        servedToday = 0
+        if (stock < 20) notice += " Stok gudang menipis."
+        event = randomEvent()
+        notice += " Event hari baru: ${event.title}."
         saveState()
+    }
+
+    private fun randomEvent(): DailyEvent {
+        val choices = listOf(
+            DailyEvent("Festival kota", "Pengunjung bertambah karena festival.", 1.35f, 1.05f),
+            DailyEvent("Cuaca panas", "Minuman lebih diminati hari ini.", 1.12f, 1.08f),
+            DailyEvent("Promo akhir pekan", "Pelanggan datang lebih ramai.", 1.28f, 1.12f),
+            DailyEvent("Pasokan terlambat", "Pengisian rak dari gudang melambat.", 0.95f, 1f, true),
+            DailyEvent("Hari tenang", "Pengunjung sedikit, cocok menata toko.", 0.82f),
+            DailyEvent("Ulasan positif", "Reputasi menarik pelanggan baru.", 1.18f, 1.04f)
+        )
+        return choices[java.util.Random().nextInt(choices.size)]
+    }
+
+    private fun expandArea() {
+        val cost = 9000 + expansionLevel * 12000
+        if (expansionLevel >= 2) { notice = "Lahan sudah mencapai ukuran maksimum."; return }
+        if (cash < cost) { notice = "Perlu Rp $cost untuk memperluas lahan."; return }
+        cash -= cost
+        expansionLevel++
+        notice = "Lahan diperluas menjadi ${cols} x ${rows} petak."
+        saveState()
+    }
+
+    private fun cycleOrAddFloor() {
+        if (floorCount >= 2) {
+            activeFloor = (activeFloor + 1) % floorCount
+            notice = "Berpindah ke lantai ${activeFloor + 1}."
+            return
+        }
+        val cost = 12000
+        if (cash < cost) { notice = "Perlu Rp $cost untuk membangun lantai baru."; return }
+        val sx = cols - 1
+        val sy = 0
+        if (!canPlace(Building(-1, BuildingType.STAIRS, sx, sy, floor = 0), sx, sy)) {
+            notice = "Petak tangga di pojok kanan atas terhalang. Kosongkan petaknya dulu."
+            return
+        }
+        cash -= cost
+        buildings.add(Building(nextId++, BuildingType.STAIRS, sx, sy, floor = 0))
+        buildings.add(Building(nextId++, BuildingType.STAIRS, sx, sy, floor = 1))
+        floorCount = 2
+        activeFloor = 1
+        notice = "Lantai 2 dibangun. Gunakan tombol LANTAI untuk berpindah."
+        saveState()
+    }
+
+    private fun openBranch() {
+        val cost = 22000 + branchCount * 12000
+        if (storeLevel < 4) { notice = "Butuh level toko 4 untuk membuka cabang pertama."; return }
+        if (cash < cost) { notice = "Perlu Rp $cost untuk membuka cabang."; return }
+        cash -= cost
+        branchCount++
+        notice = "Cabang baru dibuka! Cabang memberi pemasukan setiap hari."
+        saveState()
+    }
+
+    private fun runPromotion() {
+        if (cash < 600) { notice = "Uang tidak cukup untuk promosi."; return }
+        cash -= 600
+        reputation = min(10, reputation + 1)
+        notice = "Promosi berhasil! Reputasi naik."
+        saveState()
+    }
+
+    private fun totalAvailableStock(): Int = stock + buildings.sumOf { if (it.sellsProducts) it.inventory else 0 }
+
+    private fun eventIndex(): Int = listOf(
+        "Hari biasa", "Festival kota", "Cuaca panas", "Promo akhir pekan",
+        "Pasokan terlambat", "Hari tenang", "Ulasan positif"
+    ).indexOf(event.title).coerceAtLeast(0)
+
+    private fun eventFromIndex(index: Int): DailyEvent = when (index) {
+        1 -> DailyEvent("Festival kota", "Pengunjung bertambah karena festival.", 1.35f, 1.05f)
+        2 -> DailyEvent("Cuaca panas", "Minuman lebih diminati hari ini.", 1.12f, 1.08f)
+        3 -> DailyEvent("Promo akhir pekan", "Pelanggan datang lebih ramai.", 1.28f, 1.12f)
+        4 -> DailyEvent("Pasokan terlambat", "Pengisian rak dari gudang melambat.", 0.95f, 1f, true)
+        5 -> DailyEvent("Hari tenang", "Pengunjung sedikit, cocok menata toko.", 0.82f)
+        6 -> DailyEvent("Ulasan positif", "Reputasi menarik pelanggan baru.", 1.18f, 1.04f)
+        else -> DailyEvent("Hari biasa", "Pelanggan datang seperti biasanya.")
+    }
+
+    private fun updateSimulation() {
+        val now = SystemClock.uptimeMillis()
+        if (lastFrameTime == 0L) lastFrameTime = now
+        val dt = ((now - lastFrameTime) / 1000f).coerceIn(0f, 0.12f)
+        lastFrameTime = now
+        spawnTimer += dt
+        restockTimer += dt
+        val interval = (4.4f - reputation * 0.18f) / event.visitorBonus.coerceAtLeast(0.6f)
+        val maxBuyers = (5 + reputation + storeLevel / 2).coerceIn(6, 16)
+        if (spawnTimer >= interval && buyers.size < maxBuyers) {
+            spawnTimer = 0f
+            spawnBuyer()
+        }
+        buyers.toList().forEach { updateBuyer(it, dt) }
+        if (restockTimer >= 2.2f) {
+            restockTimer = 0f
+            autoRestock()
+        }
+    }
+
+    private fun spawnBuyer() {
+        val floor = if (floorCount > 1 && java.util.Random().nextFloat() < 0.22f) 1 else 0
+        val doorType = if (floor == 0) BuildingType.ENTRANCE else BuildingType.STAIRS
+        val door = buildings.firstOrNull { it.floor == floor && it.type == doorType } ?: return
+        val entries = approachCells(door)
+        if (entries.isEmpty()) return
+        val start = entries[java.util.Random().nextInt(entries.size)]
+        val buyer = Buyer(nextBuyerId, (nextBuyerId * 7) % buyerStyles.size, floor,
+            start.first.toFloat(), start.second.toFloat(), BuyerState.WALK_TO_SHELF,
+            2500 + java.util.Random().nextInt(8500),
+            ProductCategory.values()[java.util.Random().nextInt(ProductCategory.values().size)],
+            wantsMore = 1 + java.util.Random().nextInt(3))
+        nextBuyerId++
+        buyers.add(buyer)
+        if (!routeBuyerToShelf(buyer)) startBuyerExit(buyer)
+    }
+
+    private fun updateBuyer(buyer: Buyer, dt: Float) {
+        when (buyer.state) {
+            BuyerState.WALK_TO_SHELF, BuyerState.WALK_TO_CHECKOUT, BuyerState.WALK_TO_EXIT -> {
+                moveBuyerAlongPath(buyer, dt)
+                if (buyer.pathIndex >= buyer.path.size) when (buyer.state) {
+                    BuyerState.WALK_TO_SHELF -> { buyer.state = BuyerState.BROWSING; buyer.timer = 0.65f + (buyer.id % 5) * 0.18f }
+                    BuyerState.WALK_TO_CHECKOUT -> { buyer.state = BuyerState.QUEUE; buyer.timer = 0f }
+                    BuyerState.WALK_TO_EXIT -> { buyer.timer += dt; if (buyer.timer > 0.6f) buyers.remove(buyer) }
+                    else -> Unit
+                }
+            }
+            BuyerState.BROWSING -> {
+                buyer.timer -= dt
+                if (buyer.timer <= 0f) {
+                    val shelf = buildings.firstOrNull { it.id == buyer.targetBuildingId && it.floor == buyer.floor }
+                    if (shelf != null && shelf.inventory > 0 && shelf.sellPrice <= buyer.money) {
+                        shelf.inventory--
+                        buyer.basketItems++
+                        buyer.basketValue += shelf.sellPrice
+                        buyer.money -= shelf.sellPrice
+                    }
+                    if (buyer.wantsMore > 0 && buyer.money > 250 &&
+                        java.util.Random().nextFloat() < 0.38f && routeBuyerToShelf(buyer)) buyer.wantsMore--
+                    else routeBuyerToCheckout(buyer)
+                }
+            }
+            BuyerState.QUEUE -> {
+                buyer.patience -= dt
+                val rank = buyers.filter { it.floor == buyer.floor && (it.state == BuyerState.QUEUE || it.state == BuyerState.PAYING) }
+                    .sortedBy { it.id }.indexOfFirst { it.id == buyer.id }
+                if (rank == 0 && employees.any { it.role == StaffRole.CASHIER }) {
+                    buyer.state = BuyerState.PAYING
+                    val speed = employees.filter { it.role == StaffRole.CASHIER }.sumOf { it.level }.coerceAtLeast(1)
+                    buyer.timer = max(0.65f, 2.4f / speed)
+                } else if (buyer.patience <= 0f) {
+                    unhappyCustomers++
+                    reputation = max(1, reputation - 1)
+                    startBuyerExit(buyer)
+                }
+            }
+            BuyerState.PAYING -> {
+                buyer.timer -= dt
+                if (buyer.timer <= 0f) {
+                    val earned = (buyer.basketValue * event.revenueBonus).toInt()
+                    cash += earned
+                    dayRevenue += earned
+                    totalRevenue += earned.toLong()
+                    totalCustomers++
+                    servedToday++
+                    missionProgress++
+                    if (buyer.basketItems > 0) grantExperience(max(1, earned / 80))
+                    if (missionProgress >= missionTarget) notice = "Target misi tercapai! Selesaikan hari untuk menerima hadiah."
+                    startBuyerExit(buyer)
+                }
+            }
+        }
+    }
+
+    private fun moveBuyerAlongPath(buyer: Buyer, dt: Float) {
+        if (buyer.pathIndex >= buyer.path.size) return
+        val target = buyer.path[buyer.pathIndex]
+        val dx = target.first - buyer.x
+        val dy = target.second - buyer.y
+        val distance = kotlin.math.sqrt(dx * dx + dy * dy)
+        val step = dt * 2.15f
+        if (distance <= step || distance < 0.02f) {
+            buyer.x = target.first.toFloat()
+            buyer.y = target.second.toFloat()
+            buyer.facingRight = dx >= 0
+            buyer.pathIndex++
+        } else {
+            buyer.x += dx / distance * step
+            buyer.y += dy / distance * step
+            if (kotlin.math.abs(dx) > 0.01f) buyer.facingRight = dx > 0
+        }
+    }
+
+    private fun routeBuyerToShelf(buyer: Buyer): Boolean {
+        val shelves = buildings.filter {
+            it.floor == buyer.floor && it.sellsProducts && it.inventory > 0 &&
+                it.id !in buyer.visitedShelves && it.sellPrice <= buyer.money
+        }.sortedBy { if (it.category == buyer.preferredCategory) 0 else 1 }
+        for (shelf in shelves) {
+            if (routeBuyerToBuilding(buyer, shelf)) {
+                buyer.targetBuildingId = shelf.id
+                buyer.visitedShelves.add(shelf.id)
+                buyer.state = BuyerState.WALK_TO_SHELF
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun routeBuyerToCheckout(buyer: Buyer) {
+        for (checkout in buildings.filter { it.floor == buyer.floor && it.type == BuildingType.CHECKOUT }) {
+            if (routeBuyerToBuilding(buyer, checkout)) {
+                buyer.targetBuildingId = checkout.id
+                buyer.state = BuyerState.WALK_TO_CHECKOUT
+                return
+            }
+        }
+        if (buyer.basketItems > 0) unhappyCustomers++
+        startBuyerExit(buyer)
+    }
+
+    private fun routeBuyerToBuilding(buyer: Buyer, building: Building): Boolean {
+        val sx = buyer.x.toInt().coerceIn(0, cols - 1)
+        val sy = buyer.y.toInt().coerceIn(0, rows - 1)
+        val options = approachCells(building).mapNotNull { target ->
+            val path = findPath(sx, sy, target.first, target.second, buyer.floor) ?: return@mapNotNull null
+            target to path
+        }.sortedBy { it.second.size }
+        val best = options.firstOrNull() ?: return false
+        buyer.path = best.second
+        buyer.pathIndex = 0
+        return true
+    }
+
+    private fun startBuyerExit(buyer: Buyer) {
+        val doorType = if (buyer.floor == 0) BuildingType.ENTRANCE else BuildingType.STAIRS
+        val door = buildings.firstOrNull { it.floor == buyer.floor && it.type == doorType }
+        if (door == null || !routeBuyerToBuilding(buyer, door)) buyers.remove(buyer)
+        else { buyer.state = BuyerState.WALK_TO_EXIT; buyer.timer = 0f }
+    }
+
+    private fun approachCells(building: Building): List<Pair<Int, Int>> {
+        return listOf(
+            building.x - 1 to building.y, building.x + building.width to building.y,
+            building.x to building.y - 1, building.x to building.y + building.height
+        ).filter { isWalkable(it.first, it.second, building.floor) }
+    }
+
+    private fun isWalkable(x: Int, y: Int, floor: Int): Boolean {
+        if (x !in 0 until cols || y !in 0 until rows) return false
+        return buildings.none { b ->
+            b.floor == floor && x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height
+        }
+    }
+
+    private fun findPath(sx: Int, sy: Int, tx: Int, ty: Int, floor: Int): List<Pair<Int, Int>>? {
+        if (sx == tx && sy == ty) return emptyList()
+        if (!isWalkable(tx, ty, floor)) return null
+        val total = cols * rows
+        val start = sy * cols + sx
+        val target = ty * cols + tx
+        val previous = IntArray(total) { -1 }
+        val queue = java.util.ArrayDeque<Int>()
+        previous[start] = start
+        queue.add(start)
+        val dirs = arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (current == target) break
+            val x = current % cols
+            val y = current / cols
+            for ((dx, dy) in dirs) {
+                val nx = x + dx
+                val ny = y + dy
+                if (nx !in 0 until cols || ny !in 0 until rows || !isWalkable(nx, ny, floor)) continue
+                val next = ny * cols + nx
+                if (previous[next] != -1) continue
+                previous[next] = current
+                queue.add(next)
+            }
+        }
+        if (previous[target] == -1) return null
+        val path = mutableListOf<Pair<Int, Int>>()
+        var cursor = target
+        while (cursor != start) {
+            path.add(cursor % cols to cursor / cols)
+            cursor = previous[cursor]
+        }
+        path.reverse()
+        return path
+    }
+
+    private fun autoRestock() {
+        val workerLevel = employees.filter { it.role == StaffRole.STOCKER }.sumOf { it.level }
+        if (workerLevel <= 0 || stock <= 0 || event.stockerPenalty) return
+        val shelf = buildings.filter { it.sellsProducts && it.inventory < 35 }.minByOrNull { it.inventory } ?: return
+        val quantity = min(stock, min(2 + workerLevel * 2, 35 - shelf.inventory))
+        shelf.inventory += quantity
+        stock -= quantity
+    }
+
+    private fun grantExperience(amount: Int) {
+        experience += amount
+        while (experience >= storeLevel * 300) {
+            experience -= storeLevel * 300
+            storeLevel++
+            cash += 1000 + storeLevel * 250
+            notice = "Supermarket naik ke level $storeLevel! Bonus uang diterima."
+        }
     }
 
     private fun compactNumber(value: Int): String = when {
@@ -716,46 +1145,90 @@ class SupermarketGameView(context: Context) : View(context) {
 
     private fun saveState() {
         val packed = buildings.joinToString(";") {
-            listOf(it.id, it.type.name, it.x, it.y, it.rotation).joinToString(",")
+            listOf(it.id, it.type.name, it.x, it.y, it.rotation, it.floor, it.category.name, it.inventory, it.sellPrice).joinToString(",")
         }
+        val packedEmployees = employees.joinToString(";") { "${it.id},${it.role.name},${it.level}" }
         prefs.edit().putInt("cash", cash).putInt("stock", stock).putInt("day", day)
-            .putInt("reputation", reputation).putInt("staff", staff).putInt("next_id", nextId)
-            .putString("buildings", packed).apply()
+            .putInt("reputation", reputation).putInt("staff", employees.size).putInt("next_id", nextId)
+            .putString("buildings", packed).putInt("expansion", expansionLevel)
+            .putInt("floor_count", floorCount).putInt("active_floor", activeFloor)
+            .putInt("next_buyer_id", nextBuyerId).putInt("next_employee_id", nextEmployeeId)
+            .putInt("day_revenue", dayRevenue).putLong("total_revenue", totalRevenue)
+            .putInt("total_customers", totalCustomers).putInt("served_today", servedToday)
+            .putInt("store_level", storeLevel).putInt("experience", experience)
+            .putInt("mission_progress", missionProgress).putInt("mission_target", missionTarget)
+            .putInt("branch_count", branchCount).putInt("event_index", eventIndex())
+            .putString("employees", packedEmployees).apply()
     }
 
     private fun loadState() {
-        cash = prefs.getInt("cash", 15_000)
-        stock = prefs.getInt("stock", 120)
+        cash = prefs.getInt("cash", 15000)
+        stock = prefs.getInt("stock", 180)
         day = prefs.getInt("day", 1)
         reputation = prefs.getInt("reputation", 3)
         staff = prefs.getInt("staff", 2)
         nextId = prefs.getInt("next_id", 1)
+        expansionLevel = prefs.getInt("expansion", 0).coerceIn(0, 2)
+        floorCount = prefs.getInt("floor_count", 1).coerceIn(1, 2)
+        activeFloor = prefs.getInt("active_floor", 0).coerceIn(0, floorCount - 1)
+        nextBuyerId = prefs.getInt("next_buyer_id", 1)
+        nextEmployeeId = prefs.getInt("next_employee_id", 1)
+        dayRevenue = prefs.getInt("day_revenue", 0)
+        totalRevenue = prefs.getLong("total_revenue", 0L)
+        totalCustomers = prefs.getInt("total_customers", 0)
+        servedToday = prefs.getInt("served_today", 0)
+        storeLevel = prefs.getInt("store_level", 1)
+        experience = prefs.getInt("experience", 0)
+        missionProgress = prefs.getInt("mission_progress", 0)
+        missionTarget = prefs.getInt("mission_target", 5)
+        branchCount = prefs.getInt("branch_count", 0)
         val packed = prefs.getString("buildings", null)
-        if (packed.isNullOrBlank()) {
-            createStarterStore()
-            saveState()
-            return
+        if (packed.isNullOrBlank()) createStarterStore() else {
+            packed.split(";").forEach { item ->
+                val parts = item.split(",")
+                try {
+                    if (parts.size >= 5) {
+                        val type = BuildingType.valueOf(parts[1])
+                        val floor = if (parts.size >= 6) parts[5].toInt() else 0
+                        val category = if (parts.size >= 7) ProductCategory.valueOf(parts[6]) else defaultCategory(type)
+                        val inventory = if (parts.size >= 8) parts[7].toInt() else if (type == BuildingType.SHELF || type == BuildingType.FRIDGE || type == BuildingType.BAKERY) 25 else 0
+                        val price = if (parts.size >= 9) parts[8].toInt() else category.basePrice
+                        val b = Building(parts[0].toInt(), type, parts[2].toInt(), parts[3].toInt(), parts[4].toInt(),
+                            floor, category, inventory, price)
+                        if (floor in 0 until floorCount && canPlace(b, b.x, b.y)) buildings.add(b)
+                    }
+                } catch (_: IllegalArgumentException) { }
+            }
+            if (buildings.isEmpty()) createStarterStore()
         }
-        packed.split(";").forEach { item ->
-            val parts = item.split(",")
-            if (parts.size == 5) try {
-                val b = Building(parts[0].toInt(), BuildingType.valueOf(parts[1]), parts[2].toInt(), parts[3].toInt(), parts[4].toInt())
-                if (canPlace(b, b.x, b.y)) buildings.add(b)
-            } catch (_: IllegalArgumentException) {
-                // Skip an invalid save entry instead of crashing on startup.
+        employees.clear()
+        val packedEmployees = prefs.getString("employees", null)
+        if (!packedEmployees.isNullOrBlank()) {
+            packedEmployees.split(";").forEach { item ->
+                val parts = item.split(",")
+                if (parts.size == 3) try {
+                    employees.add(StaffMember(parts[0].toInt(), StaffRole.valueOf(parts[1]), parts[2].toInt().coerceIn(1, 5)))
+                } catch (_: IllegalArgumentException) { }
             }
         }
-        if (buildings.isEmpty()) createStarterStore()
+        if (employees.isEmpty()) {
+            employees.add(StaffMember(nextEmployeeId++, StaffRole.CASHIER))
+            employees.add(StaffMember(nextEmployeeId++, StaffRole.STOCKER))
+            repeat((staff - 2).coerceAtLeast(0).coerceAtMost(8)) { employees.add(StaffMember(nextEmployeeId++, StaffRole.CLEANER)) }
+        }
+        staff = employees.size
         nextId = max(nextId, (buildings.maxOfOrNull { it.id } ?: 0) + 1)
+        nextEmployeeId = max(nextEmployeeId, (employees.maxOfOrNull { it.id } ?: 0) + 1)
+        event = eventFromIndex(prefs.getInt("event_index", 0))
     }
 
     private fun createStarterStore() {
         buildings.clear()
         buildings.add(Building(nextId++, BuildingType.STORAGE, 0, 0))
-        buildings.add(Building(nextId++, BuildingType.SHELF, 2, 2))
-        buildings.add(Building(nextId++, BuildingType.SHELF, 5, 2))
-        buildings.add(Building(nextId++, BuildingType.FRIDGE, 0, 5))
-        buildings.add(Building(nextId++, BuildingType.BAKERY, 5, 5))
+        buildings.add(Building(nextId++, BuildingType.SHELF, 2, 2, category = ProductCategory.GROCERY, inventory = 42))
+        buildings.add(Building(nextId++, BuildingType.SHELF, 5, 2, category = ProductCategory.PRODUCE, inventory = 36))
+        buildings.add(Building(nextId++, BuildingType.FRIDGE, 0, 5, category = ProductCategory.DRINKS, inventory = 40))
+        buildings.add(Building(nextId++, BuildingType.BAKERY, 5, 5, category = ProductCategory.BAKERY, inventory = 35))
         buildings.add(Building(nextId++, BuildingType.CHECKOUT, 3, 7))
         buildings.add(Building(nextId++, BuildingType.ENTRANCE, 7, 8))
     }
