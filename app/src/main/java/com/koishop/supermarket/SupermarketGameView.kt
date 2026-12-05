@@ -498,7 +498,7 @@ class SupermarketGameView(context: Context) : View(context) {
         brush.color = Color.rgb(248, 245, 236)
         canvas.drawRect(0f, primaryTop - 9f, screenW, screenH, brush)
         drawButtonRow(canvas, listOf("GESER", "BANGUN", "STOK", "STAF", "BISNIS"), primaryTop, 48f,
-            listOf(mode == GameMode.MOVE, mode == GameMode.BUILD, mode == GameMode.STOCK, mode == GameMode.STAFF, false))
+            listOf(mode == GameMode.MOVE, mode == GameMode.BUILD, mode == GameMode.STOCK, mode == GameMode.STAFF, mode == GameMode.BUSINESS))
         val labels = when (mode) {
             GameMode.MOVE -> listOf("PUTAR", "JUAL", "SELESAI")
             GameMode.BUILD -> listOf("RAK", "KULKAS", "KASIR", "ROTI", "GUDANG")
@@ -703,12 +703,14 @@ class SupermarketGameView(context: Context) : View(context) {
 
     private fun placeBuilding(type: BuildingType, x: Int, y: Int) {
         val category = defaultCategory(type)
-        val initialStock = if (type == BuildingType.SHELF || type == BuildingType.FRIDGE || type == BuildingType.BAKERY) 28 else 0
+        val isProductDisplay = type == BuildingType.SHELF || type == BuildingType.FRIDGE || type == BuildingType.BAKERY
+        val initialStock = if (isProductDisplay) min(stock, 28) else 0
         val b = Building(nextId, type, x, y, floor = activeFloor, category = category, inventory = initialStock, sellPrice = category.basePrice)
         if (cash < type.cost) notice = "Uang belum cukup untuk ${type.title}."
         else if (!canPlace(b, x, y)) notice = "Lokasi terhalang. Pilih petak yang kosong."
         else {
             cash -= type.cost
+            stock -= initialStock
             buildings.add(b)
             selectedId = b.id
             nextId++
@@ -827,7 +829,7 @@ class SupermarketGameView(context: Context) : View(context) {
         servedToday = 0
         if (stock < 20) notice += " Stok gudang menipis."
         event = randomEvent()
-        notice += " Event hari baru: ${event.title}."
+        notice += " Event: ${event.title} — ${event.description}"
         saveState()
     }
 
