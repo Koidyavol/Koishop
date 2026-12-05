@@ -37,12 +37,41 @@ private data class Building(
 
 private data class BoardLayout(val left: Float, val top: Float, val cell: Float, val size: Float)
 
+private data class BuyerStyle(
+    val skin: Int,
+    val hair: Int,
+    val shirt: Int,
+    val pants: Int,
+    val bagColor: Int,
+    val hairStyle: Int,
+    val accessory: Int
+)
+
+
 class SupermarketGameView(context: Context) : View(context) {
     private val prefs = context.getSharedPreferences("koishop_save", Context.MODE_PRIVATE)
     private val brush = Paint(Paint.ANTI_ALIAS_FLAG)
     private val cols = 9
     private val rows = 9
     private val buildings = mutableListOf<Building>()
+    private val buyerStyles = listOf(
+        BuyerStyle(Color.rgb(248, 207, 166), Color.rgb(73, 48, 34), Color.rgb(224, 94, 83), Color.rgb(58, 75, 111), Color.rgb(239, 185, 63), 0, 1),
+        BuyerStyle(Color.rgb(209, 151, 112), Color.rgb(35, 30, 27), Color.rgb(68, 142, 184), Color.rgb(49, 67, 62), Color.rgb(211, 91, 73), 1, 2),
+        BuyerStyle(Color.rgb(232, 180, 140), Color.rgb(164, 105, 58), Color.rgb(128, 91, 169), Color.rgb(73, 62, 91), Color.rgb(227, 192, 116), 2, 3),
+        BuyerStyle(Color.rgb(153, 101, 73), Color.rgb(31, 27, 25), Color.rgb(236, 174, 66), Color.rgb(61, 74, 91), Color.rgb(84, 151, 124), 3, 0),
+        BuyerStyle(Color.rgb(250, 218, 186), Color.rgb(190, 139, 83), Color.rgb(91, 164, 112), Color.rgb(91, 70, 56), Color.rgb(197, 104, 79), 4, 4),
+        BuyerStyle(Color.rgb(190, 129, 91), Color.rgb(44, 34, 29), Color.rgb(215, 105, 147), Color.rgb(53, 64, 93), Color.rgb(232, 204, 130), 1, 1),
+        BuyerStyle(Color.rgb(235, 190, 153), Color.rgb(86, 61, 44), Color.rgb(70, 111, 170), Color.rgb(97, 73, 53), Color.rgb(201, 115, 62), 2, 2),
+        BuyerStyle(Color.rgb(126, 81, 59), Color.rgb(24, 23, 24), Color.rgb(218, 218, 210), Color.rgb(51, 57, 68), Color.rgb(91, 157, 184), 0, 3),
+        BuyerStyle(Color.rgb(245, 202, 166), Color.rgb(224, 176, 99), Color.rgb(99, 177, 177), Color.rgb(80, 66, 107), Color.rgb(223, 105, 88), 3, 2),
+        BuyerStyle(Color.rgb(218, 164, 127), Color.rgb(48, 39, 34), Color.rgb(177, 104, 81), Color.rgb(54, 82, 67), Color.rgb(235, 189, 74), 4, 0),
+        BuyerStyle(Color.rgb(246, 214, 181), Color.rgb(115, 75, 45), Color.rgb(101, 129, 190), Color.rgb(67, 68, 75), Color.rgb(157, 112, 177), 2, 4),
+        BuyerStyle(Color.rgb(177, 119, 84), Color.rgb(27, 24, 23), Color.rgb(231, 133, 66), Color.rgb(66, 60, 53), Color.rgb(87, 154, 112), 1, 3),
+        BuyerStyle(Color.rgb(239, 192, 158), Color.rgb(105, 67, 49), Color.rgb(197, 95, 108), Color.rgb(75, 87, 109), Color.rgb(220, 177, 93), 0, 2),
+        BuyerStyle(Color.rgb(144, 93, 68), Color.rgb(39, 31, 28), Color.rgb(85, 154, 119), Color.rgb(81, 59, 78), Color.rgb(220, 122, 79), 4, 1),
+        BuyerStyle(Color.rgb(251, 222, 192), Color.rgb(156, 102, 54), Color.rgb(104, 137, 172), Color.rgb(75, 76, 69), Color.rgb(217, 102, 141), 3, 4),
+        BuyerStyle(Color.rgb(204, 144, 107), Color.rgb(36, 30, 28), Color.rgb(181, 159, 83), Color.rgb(55, 77, 92), Color.rgb(84, 151, 155), 2, 2)
+    )
 
     private var cash = 15_000
     private var stock = 120
@@ -227,16 +256,171 @@ class SupermarketGameView(context: Context) : View(context) {
 
     private fun drawCustomers(canvas: Canvas, board: BoardLayout) {
         val time = SystemClock.uptimeMillis() / 1000f
-        for (i in 0 until min(4, 1 + reputation / 3)) {
-            val progress = ((time * 0.32f + i * 1.7f) % 1f)
-            val gx = 1.15f + progress * 6.6f
-            val gy = if (i % 2 == 0) 4.35f else 6.55f
+        val buyerCount = (9 + reputation / 2 + staff / 3).coerceIn(8, buyerStyles.size)
+
+        for (i in 0 until buyerCount) {
+            val style = buyerStyles[i]
+            val phase = i.toFloat() / buyerCount
+            val progress = (time * (0.075f + (i % 3) * 0.008f) + phase) % 1f
+            val bob = kotlin.math.sin(time * 8f + i * 1.37f).toFloat() * 0.7f
+            val wiggle = kotlin.math.sin(time * 2.2f + i * 2.1f).toFloat() * 0.08f
+
+            val gx: Float
+            val gy: Float
+            val facingRight: Boolean
+            when (i % 4) {
+                0 -> {
+                    gx = 0.2f + progress * 8.25f
+                    gy = 3.35f + wiggle
+                    facingRight = true
+                }
+                1 -> {
+                    gx = 8.65f - progress * 8.25f
+                    gy = 6.45f - wiggle
+                    facingRight = false
+                }
+                2 -> {
+                    gx = 1.28f + wiggle
+                    gy = 2.65f + progress * 4.85f
+                    facingRight = true
+                }
+                else -> {
+                    gx = 7.82f - wiggle
+                    gy = 2.65f + progress * 4.85f
+                    facingRight = false
+                }
+            }
+
             val cx = board.left + (gx + 0.5f) * board.cell
-            val cy = board.top + (gy + 0.5f) * board.cell
-            brush.color = Color.rgb(55, 91, 128)
-            canvas.drawOval(RectF(cx - 4f, cy - 1f, cx + 4f, cy + 7f), brush)
-            brush.color = Color.rgb(239, 190, 146)
-            canvas.drawCircle(cx, cy - 4f, 3.2f, brush)
+            val feetY = board.top + (gy + 0.5f) * board.cell + bob
+            val scale = (board.cell / 35f).coerceIn(0.88f, 1.18f)
+            drawBuyer(canvas, style, cx, feetY, scale, facingRight, time, i)
+        }
+    }
+
+    private fun drawBuyer(
+        canvas: Canvas,
+        style: BuyerStyle,
+        cx: Float,
+        feetY: Float,
+        scale: Float,
+        facingRight: Boolean,
+        time: Float,
+        index: Int
+    ) {
+        val s = scale
+        val headY = feetY - 15.5f * s
+        val headR = 3.15f * s
+        val bodyTop = feetY - 11.5f * s
+        val bodyBottom = feetY - 5.1f * s
+        val step = kotlin.math.sin(time * 10f + index * 1.8f).toFloat() * 1.15f * s
+
+        // Soft shadow and two animated legs make each buyer read as a little person.
+        brush.color = Color.argb(55, 42, 48, 38)
+        canvas.drawOval(RectF(cx - 4.2f * s, feetY - 1.2f * s, cx + 4.2f * s, feetY + 1.2f * s), brush)
+
+        brush.color = style.pants
+        canvas.drawRoundRect(
+            RectF(cx - 2.1f * s, bodyBottom - 0.4f * s, cx - 0.45f * s, feetY + step * 0.35f),
+            0.8f * s, 0.8f * s, brush
+        )
+        canvas.drawRoundRect(
+            RectF(cx + 0.45f * s, bodyBottom - 0.4f * s, cx + 2.1f * s, feetY - step * 0.35f),
+            0.8f * s, 0.8f * s, brush
+        )
+
+        // Shirt, sleeves and arms.
+        brush.color = style.shirt
+        canvas.drawRoundRect(
+            RectF(cx - 3.35f * s, bodyTop, cx + 3.35f * s, bodyBottom),
+            1.8f * s, 1.8f * s, brush
+        )
+        canvas.drawRect(cx - 4.1f * s, bodyTop + 1.3f * s, cx - 2.8f * s, bodyBottom - 1.1f * s, brush)
+        canvas.drawRect(cx + 2.8f * s, bodyTop + 1.3f * s, cx + 4.1f * s, bodyBottom - 1.1f * s, brush)
+
+        brush.color = style.skin
+        brush.strokeWidth = 1.35f * s
+        brush.strokeCap = Paint.Cap.ROUND
+        canvas.drawLine(cx - 3.45f * s, bodyTop + 2.2f * s, cx - 4.1f * s, bodyBottom - 0.4f * s, brush)
+        canvas.drawLine(cx + 3.45f * s, bodyTop + 2.2f * s, cx + 4.1f * s, bodyBottom - 0.4f * s, brush)
+
+        // Neck and face.
+        canvas.drawRoundRect(
+            RectF(cx - 1.25f * s, headY + 2f * s, cx + 1.25f * s, bodyTop + 1.2f * s),
+            0.7f * s, 0.7f * s, brush
+        )
+        canvas.drawCircle(cx, headY, headR, brush)
+
+        // A different hair silhouette for each style.
+        brush.color = style.hair
+        when (style.hairStyle) {
+            0 -> {
+                canvas.drawOval(RectF(cx - headR, headY - headR * 0.9f, cx + headR, headY - 0.3f * s), brush)
+                canvas.drawRoundRect(RectF(cx - headR, headY - 0.8f * s, cx - headR + 1.2f * s, headY + 2.7f * s), 0.7f * s, 0.7f * s, brush)
+            }
+            1 -> {
+                canvas.drawOval(RectF(cx - headR, headY - headR, cx + headR, headY + 0.4f * s), brush)
+                canvas.drawRoundRect(RectF(cx - headR - 0.1f * s, headY - 0.2f * s, cx - headR + 1.2f * s, bodyTop + 1.2f * s), 1f * s, 1f * s, brush)
+                canvas.drawRoundRect(RectF(cx + headR - 1.2f * s, headY - 0.2f * s, cx + headR + 0.1f * s, bodyTop + 1.2f * s), 1f * s, 1f * s, brush)
+            }
+            2 -> {
+                canvas.drawOval(RectF(cx - headR, headY - headR, cx + headR, headY + 0.2f * s), brush)
+                val ponyX = if (facingRight) cx - headR else cx + headR
+                canvas.drawCircle(ponyX, headY + 2.1f * s, 1.55f * s, brush)
+            }
+            3 -> {
+                canvas.drawRoundRect(RectF(cx - headR - 0.4f * s, headY - headR, cx + headR + 0.4f * s, headY - 0.3f * s), 1.5f * s, 1.5f * s, brush)
+                canvas.drawRect(cx - headR - 0.8f * s, headY - 0.7f * s, cx + headR + 0.8f * s, headY + 0.1f * s, brush)
+            }
+            else -> {
+                canvas.drawCircle(cx - 1.8f * s, headY - 2.1f * s, 2f * s, brush)
+                canvas.drawCircle(cx + 1.6f * s, headY - 2.2f * s, 2f * s, brush)
+                canvas.drawCircle(cx, headY - 2.8f * s, 2.1f * s, brush)
+            }
+        }
+
+        // Eyes and a tiny smile.
+        brush.color = Color.rgb(55, 43, 37)
+        canvas.drawCircle(cx - 1.15f * s, headY + 0.3f * s, 0.38f * s, brush)
+        canvas.drawCircle(cx + 1.15f * s, headY + 0.3f * s, 0.38f * s, brush)
+        brush.strokeWidth = 0.55f * s
+        canvas.drawLine(cx - 0.7f * s, headY + 1.55f * s, cx + 0.7f * s, headY + 1.55f * s, brush)
+
+        // Different accessories: glasses, hat badge, basket, shoulder bag or shopping bag.
+        when (style.accessory) {
+            1 -> {
+                brush.color = style.bagColor
+                canvas.drawRoundRect(RectF(cx - 6.5f * s, bodyBottom - 1.7f * s, cx - 3.5f * s, bodyBottom + 1.6f * s), 0.8f * s, 0.8f * s, brush)
+                brush.color = Color.rgb(76, 59, 47)
+                canvas.drawLine(cx - 6f * s, bodyTop + 1.5f * s, cx - 5.2f * s, bodyBottom - 1.2f * s, brush)
+            }
+            2 -> {
+                val bx = if (facingRight) cx + 5f * s else cx - 8f * s
+                brush.color = style.bagColor
+                canvas.drawRoundRect(RectF(bx, bodyBottom - 1.3f * s, bx + 3.4f * s, bodyBottom + 2.5f * s), 0.7f * s, 0.7f * s, brush)
+                brush.color = Color.rgb(247, 218, 151)
+                canvas.drawCircle(bx + 1f * s, bodyBottom - 1.1f * s, 0.8f * s, brush)
+                canvas.drawCircle(bx + 2.5f * s, bodyBottom - 0.9f * s, 0.7f * s, brush)
+            }
+            3 -> {
+                brush.color = style.bagColor
+                val bx = if (facingRight) cx - 6.5f * s else cx + 3.5f * s
+                canvas.drawRoundRect(RectF(bx, bodyTop + 1f * s, bx + 2.7f * s, bodyBottom + 1f * s), 0.8f * s, 0.8f * s, brush)
+                brush.color = Color.rgb(66, 61, 55)
+                canvas.drawLine(bx + 0.3f * s, bodyTop + 0.5f * s, bx + 2.4f * s, bodyTop + 0.5f * s, brush)
+            }
+            4 -> {
+                brush.color = Color.rgb(54, 54, 50)
+                canvas.drawCircle(cx - 1.2f * s, headY + 0.1f * s, 1.15f * s, brush)
+                canvas.drawCircle(cx + 1.2f * s, headY + 0.1f * s, 1.15f * s, brush)
+                canvas.drawLine(cx - 0.1f * s, headY + 0.1f * s, cx + 0.1f * s, headY + 0.1f * s, brush)
+            }
+        }
+
+        // A little shirt detail makes two buyers with similar colors easier to tell apart.
+        if (index % 3 == 0) {
+            brush.color = Color.argb(150, 255, 255, 255)
+            canvas.drawRect(cx - 0.45f * s, bodyTop + 1.1f * s, cx + 0.45f * s, bodyBottom - 1.1f * s, brush)
         }
     }
 
